@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>इमेज कंप्रेसर - फ्री टूल</title>
+  <style>
+    body { font-family: sans-serif; text-align: center; padding: 20px; background: #f0f2f5; margin: 0; }
+    .container { max-width: 600px; margin: 30px auto; background: white; padding: 30px; border-radius: 16px; box-shadow: 0 8px 24px rgba(0,0,0,0.1); }
+    h2 { color: #1a73e8; }
+    input[type="file"] { margin: 15px 0; padding: 12px; border: 2px dashed #1a73e8; border-radius: 10px; width: 100%; font-size: 16px; }
+    button { background: #1a73e8; color: white; border: none; padding: 14px 28px; font-size: 16px; border-radius: 10px; cursor: pointer; margin: 10px; }
+    button:hover { background: #0d47a1; }
+    .info { margin: 15px 0; color: #555; font-size: 15px; }
+    .preview { margin-top: 20px; max-width: 100%; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
+    footer { margin-top: 40px; color: #888; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>📸 फ्री इमेज कंप्रेसर</h2>
+    <p>1200px तक, 80% क्वालिटी, JPEG, ऑटो डाउनलोड</p>
+    
+    <input type="file" id="imgIn" accept="image/*" />
+    <br>
+    <button onclick="compressAndDownload()">कंप्रेस करें</button>
+    
+    <div id="status" class="info"></div>
+    <img id="preview" class="preview" style="display:none;" />
+    
+    <footer>बनाया गया: <a href="https://github.com" target="_blank">GitHub Pages</a> पर</footer>
+  </div>
+
+  <script>
+    async function compressImage(file, { quality = 0.8, maxWidth, maxHeight, mimeType = 'image/jpeg', autoDownload = false, fileName = 'compressed.jpg' } = {}) {
+      if (!(file instanceof Blob)) throw new TypeError('file must be a Blob/File');
+
+      async function readImageOrientation(file) {
+        if (!file.type || !file.type.includes('jpeg')) return 1;
+        const view = new DataView(await file.slice(0, 65536).arrayBuffer());
+        if (view.getUint16(0) !== 0xFFD8) return 1;
+        let offset = 2;
+        const length = view.byteLength;
+        while (offset < length) {
+          const marker = view.getUint16(offset);
+          offset += 2;
+          if (marker === 0xFFE1) {
+            const app1Length = view.getUint16(offset);
+            offset += 2;
+            if (view.getUint32(offset) !== 0x45786966) return 1;
+            offset += 6;
+            const little = view.getUint16(offset) === 0x4949;
+            for (let i = 0; i < view.byteLength - 1; i++) {
+              if (view.getUint8(i) === 0x01 && view.getUint8(i + 1) === 0x12) {
+                try {
+                  const possible = view.getUint16(i + 4, little);
+                  if (possible >= 1 && possible <= 8) return possible;
+                } catch (e) {}
+              }
+            }
+            return 1;
+          } else {
+            const segmentLength = view.getUint16(offset);
+            offset += segmentLength;
+          }
+        }
+        return 1;
+      }
+
+      function loadImage(src) {
+        return new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = () => reject(new Error('Failed to load image'));
+          img.src = src;
+        });
+      }
+
+      function drawWithOrientation(ctx, img, orientation, targetW, targetH) {
+        switch (orientation) {
+          case 2: ctx.transform(-1, 0, 0, 1, targetW, 0); break;
+          case 3: ctx.transform(-1, 0, 0, -1, targetW, targetH); break;
+          case 4: ctx.transform(1, 0, 0, -1, 0, targetH); break;
+          case 5: ctx.transform(0, 1, 1, 0, 0, 0); break;
+          case 6: ctx.transform(0, 1, -1, 0, targetH, 0); break;
+          case 7: ctx.transform(0, -1, -1, 0, targetH, targetW); break;
+          case 8: ctx.transform(0, -1, 1, 0, 0, targetW); break;
+        }
+        if ([5,6,7,8].includes(orientation)) {
+          ctx.drawImage(img, 0, 0, img.width, img.height, 0, 0, targetH, targetW);
+        } else {
+          ctx.drawImage(img, 0, 0, img.width, img.height, 0, 0, targetW, targetH);
+        }
+      }
+
+      let orientation = 1;
+      try { orientation = await readImageOrientation(file); } catch (e) { orientation = 1; }
+
+      const objectUrl = URL.createObjectURL(file);
+      let img;
+      try { img = await loadImage(objectUrl); } 
+      catch (err) { URL.revokeObjectURL(objectUrl); throw err; }
+
+      let srcW = img.width, srcH = img.height;
+      const swap = [5,6,7,8].includes(orientation);
+      if (swap) [srcW, srcH] = [srcH, srcW];
+
+      let targetW = srcW, targetH = srcH;
+      if (maxWidth && targetW > maxWidth) {
+        const ratio = maxWidth / targetW;
+        targetW = Math.round(targetW * ratio);
+        targetH = Math.round(targetH * ratio);
+      }
+      if (maxHeight && targetH > maxHeight) {
+        const ratio = maxHeight / targetH;
+        targetW = Math.round(targetW * ratio);
+        targetH = Math.round(targetH * ratio);
+      }
+
+      const canvas = document.createElement('canvas');
+      if (swap) { canvas.width = targetH; canvas.height = targetW; }
+      else { canvas.width = targetW; canvas.height = targetH; }
+      const ctx = canvas.getContext('2d');
+
+      ctx.save();
+      drawWithOrientation(ctx, img, orientation, canvas.width, canvas.height);
+      ctx.restore();
+
+      URL.revokeObjectURL(objectUrl);
+
+      const blob = await new Promise(resolve => {
+        canvas.toBlob(b => resolve(b), mimeType, quality);
+      });
+
+      if (!blob) throw new Error('Failed to create blob');
+
+      if (autoDownload) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+
+      return blob;
+    }
+
+    async function compressAndDownload() {
+      const input = document.getElementById('imgIn');
+      const file = input.files[0];
+      const status = document.getElementById('status');
+      const preview = document.getElementById('preview');
+
+      if (!file) {
+        status.textContent = "कृपया एक इमेज चुनें।";
+        return;
+      }
+
+      status.textContent = "कंप्रेस हो रही है...";
+      preview.style.display = 'none';
+
+      try {
+        const compressed = await compressImage(file, {
+          quality: 0.8,
+          maxWidth: 1200,
+          maxHeight: 1200,
+          mimeType: 'image/jpeg',
+          autoDownload: true,
+          fileName: 'compressed_' + file.name.split('.').slice(0, -1).join('.') + '.jpg'
+        });
+
+        status.innerHTML = `सफल! नया साइज़: <b>${(compressed.size / 1024).toFixed(1)} KB</b>`;
+        preview.src = URL.createObjectURL(compressed);
+        preview.style.display = 'block';
+      } catch (err) {
+        status.textContent = `त्रुटि: ${err.message}`;
+      }
+    }
+
+    document.getElementById('imgIn').addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        document.getElementById('preview').src = URL.createObjectURL(file);
+        document.getElementById('preview').style.display = 'block';
+      }
+    });
+  </script>
+</body>
+</html>
